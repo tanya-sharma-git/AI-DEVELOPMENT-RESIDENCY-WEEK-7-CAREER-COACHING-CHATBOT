@@ -1,0 +1,48 @@
+# Plain-words glossary (Week 7 career coach)
+
+Every term we've used, in plain language. I'll keep adding to this. Alphabetical.
+
+- **Acceptance criteria** — a checklist that says "this feature is done correctly when…". How you prove it works.
+- **API** — the doorway one program uses to ask another program for something. Like a drive-through window.
+- **API key** — a secret password your app shows to prove it's allowed to use a service (and so the bill goes to the right account). Keep it hidden on the server.
+- **App-led** — the app offers a few clear choices instead of asking the user an open "what do you want to do?".
+- **BDD (Given / When / Then)** — a fill-in-the-blanks way to write a use case: Given [a situation], When [the user does something], Then [what the app must do].
+- **BLS (Bureau of Labor Statistics)** — the U.S. agency that runs the official wage and job-outlook surveys. Source of the pay data (its survey is called OEWS).
+- **Bottom-line-up-front (BLUF)** — give the answer first, then the details.
+- **Closed RAG** — the chatbot answers ONLY from your chosen data (O*NET), not the open internet. "Closed" = locked to your data.
+- **Database** — an organized store of information a computer can search quickly.
+- **Deploy** — put your app online so other people can use it (not just on your own computer).
+- **Dog-fooding** — feeding the AI your own source documents so it has the right context before it helps.
+- **Edge** — a line (a relationship) between two dots in a knowledge graph. Example: "requires".
+- **GitHub / repo** — an online home for your code that keeps a history of changes. A "repo" (repository) is one project's folder there.
+- **Grounded / grounding** — the app answers only using the real facts it looked up, never made-up ones.
+- **Grounded refusal** — when there's no match, the app honestly says so instead of inventing an answer.
+- **Hard rule (on the rubric)** — a must-do item on the grading checklist that you can't skip.
+- **Hosting** — renting space on an always-on computer so your app runs 24/7. Vercel is the host here.
+- **Knowledge graph** — information stored as a web of facts: dots (things) connected by labeled lines (relationships). Like a mind map.
+- **LLM (Large Language Model)** — the type of AI that's good at understanding and writing natural language. Examples: Claude, GPT, Gemini.
+- **Material UI** — a kit of ready-made screen parts (buttons, menus) so you don't design each one from scratch.
+- **MCP (Model Context Protocol)** — a standard way to plug a data source into an AI. (Next week's topic.)
+- **MVP (Minimum Viable Product)** — the smallest version of the app that's actually useful enough to ship.
+- **Next.js** — the tool used to build the chat screen (the part users see).
+- **Node** — a dot (a thing) in a knowledge graph. Example: "Registered Nurse".
+- **O\*NET** — the free U.S. Department of Labor database of careers (jobs, tasks, skills, education). Your app's main data.
+- **OpenRouter** — a gateway (switchboard) that lets your server reach many AI models through one connection.
+- **Postgres** — a traditional database made of tables (rows and columns). Supabase is built on it.
+- **Presentation layer** — the part of the app the user sees and touches: the chat screen. Also called the front end.
+- **Progressive disclosure** — reveal more detail only as the user asks for it, instead of a wall of text.
+- **RDF / Turtle** — RDF is the standard format for writing knowledge-graph facts so machines read them. Turtle is a tidy, human-readable way to write RDF.
+- **README** — a plain "what this is and how to use it" note that lives with your code.
+- **Release scope** — the agreed list of what this version will and won't do (the "day-one menu").
+- **Rubric** — the grading checklist your instructor uses to score the homework.
+- **Scope creep** — when a project quietly grows bigger and bigger until it never ships.
+- **Server** — a computer that's always on and connected to the internet, waiting to answer requests.
+- **Service layer** — your behind-the-scenes server code: it looks up facts, calls the AI, and hides the key. The "back office".
+- **Spike** — a short investigation to answer one risky question before committing to a plan.
+- **Supabase** — the service used to store your data (a database that's easy to set up).
+- **Three-tier architecture** — splitting an app into three layers (screen, server, data) so each has one job.
+- **Triple** — one fact in a knowledge graph, written as three parts: thing → relationship → thing.
+- **Use case** — one concrete situation the app must handle.
+- **User story** — a need written in the user's voice: "As a [who], I want [what], so that [why]."
+- **UX (user experience)** — how it feels to use the app: how easy, clear, and pleasant it is.
+- **Vercel** — the hosting service that runs your server code online.

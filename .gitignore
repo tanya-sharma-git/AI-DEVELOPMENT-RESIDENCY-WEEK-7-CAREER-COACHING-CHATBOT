@@ -1,0 +1,24 @@
+# --- Raw downloaded data (too big for GitHub; re-download per README) ---
+data/onet/
+data/bls/
+
+# Keep the small merged output in the repo:
+!data/wages.ttl
+
+# --- Node / Next.js (for when we build the app) ---
+node_modules/
+.next/
+out/
+build/
+dist/
+
+# --- Secrets (NEVER commit these) ---
+.env
+.env.local
+.env*.local
+
+# --- OS / editor noise ---
+.DS_Store
+*.log
+.vscode/
+.idea/
