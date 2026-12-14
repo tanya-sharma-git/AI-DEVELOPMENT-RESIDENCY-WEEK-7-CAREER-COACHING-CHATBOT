@@ -1,10 +1,10 @@
 "use client";
 
-// The main chat screen. It now talks to the REAL service layer at /api/ask:
-// the server looks up facts in your knowledge graph and a grounded AI words the answer.
-// This file is the "rooms"; the plumbing runs on the server so your key stays hidden.
+// The main chat screen for Prospect. Talks to the real service layer:
+//  - /api/jobs  : live "search as you type" job suggestions
+//  - /api/ask   : grounded answer / clarifier / refusal (AI key stays server-side)
 
-import { useState } from "react";
+import { useState, useRef } from "react";
 import {
   ThemeProvider,
   createTheme,
@@ -20,6 +20,7 @@ import {
   TextField,
   IconButton,
   CircularProgress,
+  Button,
 } from "@mui/material";
 import SearchIcon from "@mui/icons-material/Search";
 import VisibilityIcon from "@mui/icons-material/Visibility";
@@ -29,15 +30,15 @@ import ExploreIcon from "@mui/icons-material/Explore";
 import LinkIcon from "@mui/icons-material/Link";
 import SendIcon from "@mui/icons-material/Send";
 import SchoolIcon from "@mui/icons-material/School";
+import RestartAltIcon from "@mui/icons-material/RestartAlt";
 
 import { JOURNEYS } from "./sampleData";
 
-// One place for the app's look (colors, rounded corners).
 const theme = createTheme({
   palette: {
-    primary: { main: "#1e293b" },   // slate (header, buttons)
-    secondary: { main: "#0891b2" },  // cyan (accents, source link)
-    background: { default: "#eef3f8" }, // cool page
+    primary: { main: "#1e293b" },
+    secondary: { main: "#0891b2" },
+    background: { default: "#eef3f8" },
   },
   shape: { borderRadius: 12 },
   typography: {
@@ -63,24 +64,65 @@ function normalize(d) {
       summary: d.title,
       detail: d.text,
       education: d.education,
+      related: d.related || [],
       source: d.source,
     };
   }
-  // refusal and clarifier already have summary + options
-  return d;
+  return d; // refusal and clarifier already have summary + options
 }
 
 export default function Page() {
   const [messages, setMessages] = useState([]); // {role:'user'|'bot', data}
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [suggestions, setSuggestions] = useState([]);
+  const [mode, setMode] = useState("home"); // home | lookup | soon
+  const inputRef = useRef(null);
+  const debounceRef = useRef(null);
+
+  const started = messages.length > 0;
+
+  function goHome() {
+    setMessages([]);
+    setInput("");
+    setSuggestions([]);
+    setMode("home");
+  }
+
+  function focusInput() {
+    setTimeout(() => inputRef.current?.focus(), 50);
+  }
+
+  // Live job suggestions as the person types.
+  function onInputChange(v) {
+    setInput(v);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    const query = v.trim();
+    if (query.length < 2) {
+      setSuggestions([]);
+      return;
+    }
+    debounceRef.current = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/jobs?q=${encodeURIComponent(query)}`);
+        const d = await res.json();
+        setSuggestions(d.jobs || []);
+      } catch {
+        setSuggestions([]);
+      }
+    }, 200);
+  }
 
   // Ask the real server route, showing a "thinking" bubble while we wait.
-  async function ask(text) {
+  async function ask(text, label) {
     const q = (text || "").trim();
     if (!q || busy) return;
+    const shown = ((label ?? text) || "").trim(); // what the user sees (a job name, not its code)
     setBusy(true);
-    setMessages((m) => [...m, { role: "user", data: q }, { role: "bot", data: { kind: "loading" } }]);
+    setInput("");
+    setSuggestions([]);
+    setMode("home");
+    setMessages((m) => [...m, { role: "user", data: shown }, { role: "bot", data: { kind: "loading" } }]);
     let reply;
     try {
       const res = await fetch("/api/ask", {
@@ -92,7 +134,6 @@ export default function Page() {
     } catch (e) {
       reply = { kind: "error", summary: "Couldn't reach the server.", detail: String(e) };
     }
-    // replace the last "loading" bot bubble with the real reply
     setMessages((m) => {
       const copy = [...m];
       for (let i = copy.length - 1; i >= 0; i--) {
@@ -106,67 +147,87 @@ export default function Page() {
     setBusy(false);
   }
 
-  // Clicking a suggested job looks it up by its exact O*NET code (one precise match).
   function pickOption(option) {
-    ask(option.code || option.title);
+    ask(option.code || option.title, option.title);
   }
 
-  // The four opening cards.
   function startJourney(id) {
-    if (id === "lookup") return ask("What does a registered nurse do?");
-    if (id === "explore") return ask("What does a software developer do?");
-    // "fit me" and "build a plan" are a separate guided feature, not built yet: stay honest.
-    setMessages((m) => [
-      ...m,
-      { role: "user", data: JOURNEYS.find((j) => j.id === id)?.label || "Guided help" },
-      {
-        role: "bot",
-        data: {
-          kind: "note",
-          summary: "That guided flow is coming later.",
-          detail: "For now, type any job title or question (like \"what does an electrician earn?\") and I'll answer from the Department of Labor data.",
-        },
-      },
-    ]);
+    if (id === "lookup" || id === "explore") {
+      setMode("lookup");
+      focusInput();
+      return;
+    }
+    setMode("soon"); // fit / plan: not built yet
   }
 
   function onSend() {
     ask(input);
-    setInput("");
   }
-
-  const started = messages.length > 0;
 
   return (
     <ThemeProvider theme={theme}>
       <CssBaseline />
       <AppBar position="static" elevation={0} sx={{ bgcolor: "primary.main" }}>
         <Toolbar sx={{ gap: 1 }}>
-          <ExploreIcon sx={{ color: "#fff" }} />
-          <Typography variant="h6" sx={{ fontWeight: 500, color: "#fff" }}>Prospect</Typography>
+          <Box onClick={goHome} sx={{ display: "flex", alignItems: "center", gap: 1, cursor: "pointer" }}>
+            <ExploreIcon sx={{ color: "#fff" }} />
+            <Typography variant="h6" sx={{ fontWeight: 500, color: "#fff" }}>Prospect</Typography>
+          </Box>
+          <Box sx={{ flexGrow: 1 }} />
+          {started && (
+            <Button onClick={goHome} startIcon={<RestartAltIcon />} sx={{ color: "#fff" }}>
+              Start over
+            </Button>
+          )}
         </Toolbar>
       </AppBar>
 
-      <Container maxWidth="sm" sx={{ py: 3, pb: 12 }}>
-        {!started && (
+      <Container maxWidth="sm" sx={{ py: 3, pb: 14 }}>
+        {!started && mode === "home" && (
           <Box>
             <Typography variant="h6" sx={{ mb: 0.5 }}>What would you like to do?</Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-              Pick one to get started.
-            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>Pick one to get started.</Typography>
             <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 1.5 }}>
-              {JOURNEYS.map((j) => (
-                <Paper
-                  key={j.id}
-                  variant="outlined"
-                  onClick={() => startJourney(j.id)}
-                  sx={{ p: 2, cursor: "pointer", "&:hover": { borderColor: "primary.main" } }}
-                >
-                  <Box sx={{ color: "primary.main", mb: 1 }}>{JOURNEY_ICON[j.icon]}</Box>
-                  <Typography variant="body2">{j.label}</Typography>
-                </Paper>
-              ))}
+              {JOURNEYS.map((j) => {
+                const soon = j.id === "fit" || j.id === "plan";
+                return (
+                  <Paper
+                    key={j.id}
+                    variant="outlined"
+                    onClick={() => startJourney(j.id)}
+                    sx={{ p: 2, cursor: "pointer", position: "relative", "&:hover": { borderColor: "primary.main" } }}
+                  >
+                    {soon && (
+                      <Chip label="Soon" size="small"
+                        sx={{ position: "absolute", top: 8, right: 8, height: 20, fontSize: 11, bgcolor: "#e2e8f0" }} />
+                    )}
+                    <Box sx={{ color: soon ? "text.disabled" : "primary.main", mb: 1 }}>{JOURNEY_ICON[j.icon]}</Box>
+                    <Typography variant="body2" color={soon ? "text.secondary" : "text.primary"}>{j.label}</Typography>
+                  </Paper>
+                );
+              })}
             </Box>
+          </Box>
+        )}
+
+        {!started && mode === "lookup" && (
+          <Box>
+            <Typography variant="h6" sx={{ mb: 0.5 }}>Search for a job</Typography>
+            <Typography variant="body2" color="text.secondary">
+              Start typing a job title below (like nurse or electrician), and pick from the matches.
+            </Typography>
+          </Box>
+        )}
+
+        {!started && mode === "soon" && (
+          <Box>
+            <Typography variant="h6" sx={{ mb: 0.5 }}>Coming later</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+              This guided flow isn't built yet. For now, look up a specific job and I'll answer from the Department of Labor data.
+            </Typography>
+            <Button variant="outlined" onClick={() => { setMode("lookup"); focusInput(); }}>
+              Look up a job instead
+            </Button>
           </Box>
         )}
 
@@ -185,14 +246,29 @@ export default function Page() {
         </Stack>
       </Container>
 
-      <Box sx={{ position: "fixed", bottom: 0, left: 0, right: 0, bgcolor: "background.default", borderTop: "1px solid #eee" }}>
+      <Box sx={{ position: "fixed", bottom: 0, left: 0, right: 0, bgcolor: "background.default", borderTop: "1px solid #dce4ee" }}>
         <Container maxWidth="sm" sx={{ py: 1.5 }}>
+          {suggestions.length > 0 && (
+            <Paper variant="outlined" sx={{ mb: 1, maxHeight: 220, overflowY: "auto" }}>
+              {suggestions.map((j) => (
+                <Box
+                  key={j.code}
+                  onClick={() => pickOption(j)}
+                  sx={{ px: 1.5, py: 1, cursor: "pointer", borderBottom: "1px solid #eef3f8", "&:hover": { bgcolor: "#f1f5f9" } }}
+                >
+                  <Typography variant="body2">{j.title}</Typography>
+                  <Typography variant="caption" color="text.secondary">O*NET {j.code}</Typography>
+                </Box>
+              ))}
+            </Paper>
+          )}
           <Stack direction="row" spacing={1}>
             <TextField
-              fullWidth size="small" placeholder="Or type a question…"
+              fullWidth size="small" placeholder="Search a job, or type a question…"
+              inputRef={inputRef}
               value={input}
               disabled={busy}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => onInputChange(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && onSend()}
             />
             <IconButton color="primary" onClick={onSend} aria-label="Send" disabled={busy}><SendIcon /></IconButton>
@@ -203,7 +279,7 @@ export default function Page() {
   );
 }
 
-// One bot message. Shows the right layout for an answer, a refusal, a clarifier, or a note.
+// One bot message. Shows the right layout for an answer, refusal, clarifier, note, or loading.
 function BotBubble({ reply, onOption }) {
   if (reply.kind === "loading") {
     return (
@@ -227,8 +303,7 @@ function BotBubble({ reply, onOption }) {
         )}
 
         {reply.education && (
-          <Stack direction="row" spacing={0.5}
-            sx={{ alignItems: "flex-start", color: "text.secondary", mb: 1.5 }}>
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: "flex-start", color: "text.secondary", mb: 1.5 }}>
             <SchoolIcon sx={{ fontSize: 16, mt: "2px" }} />
             <Typography variant="caption">Typical education: {reply.education}</Typography>
           </Stack>
@@ -236,21 +311,29 @@ function BotBubble({ reply, onOption }) {
 
         {reply.source && (
           <Stack direction="row" spacing={0.5}
-            sx={{ alignItems: "center", color: "secondary.main", borderTop: "1px solid #eee", pt: 1, mb: reply.options ? 1.5 : 0 }}>
+            sx={{ alignItems: "center", color: "secondary.main", borderTop: "1px solid #eee", pt: 1, mb: (reply.options?.length || reply.related?.length) ? 1.5 : 0 }}>
             <LinkIcon sx={{ fontSize: 16 }} />
-            <Typography variant="caption">
-              Source: {reply.source.title}, O*NET {reply.source.code}
-            </Typography>
+            <Typography variant="caption">Source: {reply.source.title}, O*NET {reply.source.code}</Typography>
           </Stack>
         )}
 
         {reply.options && reply.options.length > 0 && (
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
             {reply.options.map((o) => (
-              <Chip key={o.code} label={`${o.title} · ${o.code}`} variant="outlined"
-                onClick={() => onOption(o)} />
+              <Chip key={o.code} label={`${o.title} · ${o.code}`} variant="outlined" onClick={() => onOption(o)} />
             ))}
           </Stack>
+        )}
+
+        {reply.related && reply.related.length > 0 && (
+          <Box>
+            <Typography variant="caption" color="text.secondary">Related careers</Typography>
+            <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", mt: 0.5 }}>
+              {reply.related.map((o) => (
+                <Chip key={o.code} label={o.title} variant="outlined" size="small" onClick={() => onOption(o)} />
+              ))}
+            </Stack>
+          </Box>
         )}
       </Paper>
     </Box>

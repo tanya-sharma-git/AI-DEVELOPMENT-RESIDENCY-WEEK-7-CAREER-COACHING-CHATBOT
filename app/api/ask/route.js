@@ -97,6 +97,14 @@ export async function POST(request) {
 
   // Exactly one match -> ground the AI in that job's real facts and answer.
   const f = factsFor(hits[0].uri);
+  // Parse related jobs ("Nurse Practitioners (29-1171.00)") into clickable options.
+  const related = (f.related || [])
+    .map((r) => {
+      const m = r.match(/^(.*?)\s*\(([\d.\-]+)\)\s*$/);
+      return m ? { title: m[1].trim(), code: m[2] } : null;
+    })
+    .filter(Boolean)
+    .slice(0, 5);
   try {
     const text = await phrase(question, f);
     return NextResponse.json({
@@ -106,6 +114,7 @@ export async function POST(request) {
       text,
       wage: f.annualWage ? Number(f.annualWage) : null,
       education: f.education,
+      related,
       source: { title: f.title, code: f.code },
     });
   } catch (err) {
