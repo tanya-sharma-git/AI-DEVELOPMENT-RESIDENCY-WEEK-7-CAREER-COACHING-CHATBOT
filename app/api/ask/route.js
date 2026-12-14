@@ -23,8 +23,10 @@ function factsText(f) {
 
 // Ask the free AI to phrase an answer, strictly grounded in the facts we pass.
 async function phrase(question, f) {
-  const key = process.env.OPENROUTER_API_KEY;
-  const model = process.env.OPENROUTER_MODEL || "openrouter/free";
+  // Take only the first token, so a stray newline or extra text pasted after the
+  // key (a common copy mistake) can't corrupt the Authorization header.
+  const key = (process.env.OPENROUTER_API_KEY || "").trim().split(/\s+/)[0];
+  const model = (process.env.OPENROUTER_MODEL || "openrouter/free").trim().split(/\s+/)[0];
   if (!key) throw new Error("No OPENROUTER_API_KEY set on the server.");
 
   const system = [
@@ -107,6 +109,12 @@ export async function POST(request) {
       source: { title: f.title, code: f.code },
     });
   } catch (err) {
-    return NextResponse.json({ error: String(err.message || err) }, { status: 502 });
+    // Log the real detail on the server only; never send it to the browser
+    // (it can contain the API key or other internals).
+    console.error("ask route error:", err);
+    return NextResponse.json(
+      { error: "The AI service could not be reached. Please try again in a moment." },
+      { status: 502 }
+    );
   }
 }
