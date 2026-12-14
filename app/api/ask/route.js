@@ -105,8 +105,12 @@ export async function POST(request) {
     })
     .filter(Boolean)
     .slice(0, 5);
+  // If the question was just an O*NET code (from tapping a suggestion or related job),
+  // give the AI a natural request so the answer doesn't open with "The O*NET code ... is for".
+  const isCodeOnly = /^\s*\d{2}-\d{4}(\.\d{2})?\s*$/.test(question);
+  const askText = isCodeOnly ? `Tell me about ${f.title}: what they do, typical pay, and education.` : question;
   try {
-    const text = await phrase(question, f);
+    const text = await phrase(askText, f);
     return NextResponse.json({
       kind: "answer",
       title: f.title,
