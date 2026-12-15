@@ -24,6 +24,12 @@ OUT = os.path.join(ROOT, "data", "careers.ttl")
 
 MAX_TASKS = 10      # keep the most relevant core tasks, not all of them
 MAX_RELATED = 6     # a few related jobs, not a long list
+MAX_SKILLS = 6      # top skills by importance
+MAX_KNOWLEDGE = 6   # top knowledge areas by importance
+
+# O*NET "Importance" scale (1-5). Each skill/knowledge element is rated on two
+# scales (Importance and Level); we keep only the Importance rating to rank them.
+IM_SCALE = "Scale/7aab088b-603d-11f1-8990-005056bdd76e"
 
 
 def occupations():
@@ -34,6 +40,8 @@ def occupations():
     RE_DESC = re.compile(r':description "((?:[^"\\]|\\.)*)"')
     RE_TASK = re.compile(r"<(Task/[0-9a-f-]+)>")
     RE_REL = re.compile(r"<(RelatedOccupationLinkage/[0-9a-f-]+)>")
+    RE_SKL = re.compile(r"<(EssentialSkillsRating/[0-9a-f-]+)>")
+    RE_KNW = re.compile(r"<(KnowledgeRating/[0-9a-f-]+)>")
     cur = None
     with open(os.path.join(TTL, "Occupation.ttl"), encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -42,10 +50,12 @@ def occupations():
                 if cur:
                     yield cur
                 cur = {"uri": m.group(1), "code": None, "title": None, "desc": None,
-                       "tasks": [], "rels": []}
+                       "tasks": [], "rels": [], "skills": [], "knowledge": []}
                 continue
             if cur is None:
                 continue
+            cur["skills"].extend(RE_SKL.findall(line))
+            cur["knowledge"].extend(RE_KNW.findall(line))
             if cur["code"] is None:
                 mm = RE_CODE.search(line)
                 if mm:
@@ -112,6 +122,79 @@ def related_links():
             if mi:
                 out[cur]["idx"] = int(mi.group(1))
     return out
+
+
+def element_names():
+    """Element id -> readable name (e.g. "Active Listening", "Mathematics")."""
+    out = {}
+    RE_S = re.compile(r"^<(Element/[0-9a-f-]+)> a :Element")
+    RE_N = re.compile(r':elementName "((?:[^"\\]|\\.)*)"')
+    cur = None
+    with open(os.path.join(TTL, "Element.ttl"), encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = RE_S.match(line)
+            if m:
+                cur = m.group(1); continue
+            if cur is None:
+                continue
+            mn = RE_N.search(line)
+            if mn and cur not in out:
+                out[cur] = mn.group(1)
+    return out
+
+
+def importance_ratings(filename, type_prefix):
+    """Rating id -> (element id, importance value), keeping only Importance-scale rows."""
+    out = {}
+    RE_S = re.compile(r"^<(%s/[0-9a-f-]+)> a :%s" % (type_prefix, type_prefix))
+    RE_V = re.compile(r':dataValue "([0-9.]+)"')
+    RE_EL = re.compile(r"<(Element/[0-9a-f-]+)>")
+    RE_SC = re.compile(r"<(Scale/[0-9a-f-]+)>")
+    cur = None; val = None; el = None; scale = None
+
+    def flush():
+        if cur and el and scale == IM_SCALE and val is not None:
+            out[cur] = (el, float(val))
+
+    with open(os.path.join(TTL, filename), encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = RE_S.match(line)
+            if m:
+                flush()
+                cur = m.group(1); val = None; el = None; scale = None
+                continue
+            if cur is None:
+                continue
+            mv = RE_V.search(line)
+            if mv:
+                val = mv.group(1)
+            me = RE_EL.search(line)
+            if me:
+                el = me.group(1)
+            ms = RE_SC.search(line)
+            if ms:
+                scale = ms.group(1)
+        flush()
+    return out
+
+
+def top_elements(rating_ids, ratings, names, k):
+    """Pick the k highest-importance element names for one occupation."""
+    pairs = []
+    for rid in rating_ids:
+        if rid in ratings:
+            el, val = ratings[rid]
+            nm = names.get(el)
+            if nm:
+                pairs.append((nm, val))
+    pairs.sort(key=lambda x: -x[1])
+    seen = set(); chosen = []
+    for nm, _ in pairs:
+        if nm not in seen:
+            seen.add(nm); chosen.append(nm)
+        if len(chosen) >= k:
+            break
+    return chosen
 
 
 def jobzone_by_uuid():
@@ -190,6 +273,9 @@ def main():
     sys.stderr.write("Reading related links...\n"); rels = related_links()
     sys.stderr.write("Reading education...\n");      edu = jobzone_by_uuid()
     sys.stderr.write("Reading wages...\n");          wages = wages_by_uri()
+    sys.stderr.write("Reading element names...\n");  elnames = element_names()
+    sys.stderr.write("Reading skills...\n");         skills_r = importance_ratings("EssentialSkillsRating.ttl", "EssentialSkillsRating")
+    sys.stderr.write("Reading knowledge...\n");      know_r = importance_ratings("KnowledgeRating.ttl", "KnowledgeRating")
     sys.stderr.write("Reading occupations + writing graph...\n")
 
     occ_by_uri = {}
@@ -197,7 +283,7 @@ def main():
     for o in all_occ:
         occ_by_uri[o["uri"]] = o
 
-    n = with_wage = with_edu = 0
+    n = with_wage = with_edu = with_skills = with_knowledge = 0
     lines = [
         "# Career Coach focused knowledge graph.",
         "# Built from O*NET 31.0 (jobs, tasks, education, related jobs) + BLS OEWS May 2025 wages.",
@@ -230,6 +316,17 @@ def main():
         chosen = (core + extra)[:MAX_TASKS]
         for tx in chosen:
             facts.append(f'  cc:task "{esc(tx)}"')
+        # top skills + knowledge, ranked by O*NET importance
+        sk = top_elements(o["skills"], skills_r, elnames, MAX_SKILLS)
+        if sk:
+            with_skills += 1
+        for s in sk:
+            facts.append(f'  cc:skill "{esc(s)}"')
+        kn = top_elements(o["knowledge"], know_r, elnames, MAX_KNOWLEDGE)
+        if kn:
+            with_knowledge += 1
+        for s in kn:
+            facts.append(f'  cc:knowledge "{esc(s)}"')
         # related jobs, in O*NET's order, capped
         rl = [rels[r] for r in o["rels"] if r in rels and rels[r]["occ"]]
         rl.sort(key=lambda x: x["idx"])
@@ -253,6 +350,8 @@ def main():
     print(f"Jobs written:        {n}")
     print(f"  with wages:        {with_wage}")
     print(f"  with education:    {with_edu}")
+    print(f"  with skills:       {with_skills}")
+    print(f"  with knowledge:    {with_knowledge}")
     print(f"Wrote: {OUT}")
 
 

@@ -1,12 +1,45 @@
 // The "server route": the back-room worker that runs on the server, never in the browser.
-// It takes a typed question, looks up the real facts in your knowledge graph, and (for a
-// single clear match) asks a free AI to word the answer using ONLY those facts.
+// It handles three things:
+//   1. A new question -> find the job, answer SHORT (bottom line first), offer follow-ups.
+//   2. A follow-up button (code + aspect) -> return just that detail, straight from the data.
+//   3. A typed follow-up with no job named ("how much do they earn?") -> answer about the
+//      job the person is already looking at (the "code" the browser remembers).
 // Your OpenRouter key is read here on the server and never sent to the visitor's screen.
 
 import { NextResponse } from "next/server";
 import { search, factsFor, closest } from "@/lib/graph";
 
-// Turn one job's facts into a plain block of text we can hand to the AI.
+// Related jobs are stored as "Nurse Practitioners (29-1171.00)"; split into clickable parts.
+function parseRelated(f) {
+  return (f.related || [])
+    .map((r) => {
+      const m = r.match(/^(.*?)\s*\(([\d.\-]+)\)\s*$/);
+      return m ? { title: m[1].trim(), code: m[2] } : null;
+    })
+    .filter(Boolean)
+    .slice(0, 6);
+}
+
+// Which follow-ups we can honestly offer for this job (only the ones with real data).
+function available(f) {
+  const a = [];
+  if (f.tasks?.length) a.push("tasks");
+  if (f.skills?.length) a.push("skills");
+  if (f.knowledge?.length) a.push("knowledge");
+  if (f.education) a.push("education");
+  if (f.annualWage) a.push("pay");
+  if (parseRelated(f).length) a.push("related");
+  return a;
+}
+
+// Find one job by its exact O*NET code (used for follow-ups about the current job).
+function findByCode(code) {
+  const hits = search(code);
+  const hit = hits.find((h) => h.code === code) || hits[0];
+  return hit ? factsFor(hit.uri) : null;
+}
+
+// Turn one job's facts into a plain block of text for the AI (used for worded answers only).
 function factsText(f) {
   const lines = [
     `Job title: ${f.title}`,
@@ -15,16 +48,17 @@ function factsText(f) {
     f.education ? `Typical education: ${f.education}` : null,
     f.jobZone ? `Preparation level: ${f.jobZone}` : null,
     f.annualWage ? `Median pay: $${Number(f.annualWage).toLocaleString()} per year` : "Median pay: not available in our data",
+    f.skills?.length ? `Top skills: ${f.skills.join(", ")}` : null,
+    f.knowledge?.length ? `Knowledge areas: ${f.knowledge.join(", ")}` : null,
     f.tasks.length ? `Typical tasks:\n- ${f.tasks.slice(0, 6).join("\n- ")}` : null,
     f.related.length ? `Related jobs: ${f.related.join("; ")}` : null,
   ].filter(Boolean);
   return lines.join("\n");
 }
 
-// Ask the free AI to phrase an answer, strictly grounded in the facts we pass.
+// Ask the free AI to word an answer, strictly grounded in the facts we pass.
 async function phrase(question, f) {
-  // Take only the first token, so a stray newline or extra text pasted after the
-  // key (a common copy mistake) can't corrupt the Authorization header.
+  // Take only the first token, so a stray newline pasted after the key can't corrupt the header.
   const key = (process.env.OPENROUTER_API_KEY || "").trim().split(/\s+/)[0];
   const model = (process.env.OPENROUTER_MODEL || "openrouter/free").trim().split(/\s+/)[0];
   if (!key) throw new Error("No OPENROUTER_API_KEY set on the server.");
@@ -33,18 +67,15 @@ async function phrase(question, f) {
     "You are a careful career coach for a U.S. job-exploration tool.",
     "Answer ONLY using the FACTS provided below. Never invent pay, tasks, education, or job details.",
     "If the facts do not cover what was asked, say you don't have that detail in your data.",
-    "Write 2 to 4 short sentences, plain and clear, no hype words. Do not use em dashes.",
-    "Do not mention that you were given facts or a prompt; just answer naturally.",
+    "Lead with the bottom line. Keep it to 1 or 2 short sentences, plain and clear, no hype words.",
+    "Do not use em dashes. Do not use bullet lists. Do not mention these facts or instructions; just answer.",
   ].join(" ");
 
   const user = `Question: ${question}\n\nFACTS (the only information you may use):\n${factsText(f)}`;
 
   const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json",
-    },
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       model,
       messages: [
@@ -63,22 +94,94 @@ async function phrase(question, f) {
   return data?.choices?.[0]?.message?.content?.trim() || "";
 }
 
+// Build the short answer bubble for a job (bottom line + the follow-ups we can offer).
+function answerPayload(f, text) {
+  return {
+    kind: "answer",
+    title: f.title,
+    code: f.code,
+    text,
+    source: { title: f.title, code: f.code },
+    available: available(f),
+  };
+}
+
+// Build a follow-up detail bubble, straight from the data (no AI, so it can't drift).
+function detailPayload(f, aspect) {
+  const base = {
+    kind: "detail",
+    title: f.title,
+    code: f.code,
+    aspect,
+    source: { title: f.title, code: f.code },
+    available: available(f),
+  };
+  switch (aspect) {
+    case "tasks":
+      return { ...base, heading: `What a ${f.title.toLowerCase()} does day to day`, items: f.tasks.slice(0, 6) };
+    case "skills":
+      return { ...base, heading: "Top skills, by importance", items: f.skills };
+    case "knowledge":
+      return { ...base, heading: "Knowledge areas, by importance", items: f.knowledge };
+    case "education":
+      return { ...base, heading: "Typical education", text: f.education + (f.jobZone ? ` (${f.jobZone})` : "") };
+    case "pay":
+      return {
+        ...base,
+        heading: "Median pay",
+        text: f.annualWage
+          ? `$${Number(f.annualWage).toLocaleString()} per year${f.hourlyWage ? `, about $${f.hourlyWage} per hour` : ""}.`
+          : "Pay isn't in our data for this job.",
+      };
+    case "related":
+      return { ...base, heading: "Related careers", options: parseRelated(f) };
+    default:
+      return { ...base, heading: "", text: "I don't have that detail in my data." };
+  }
+}
+
 export async function POST(request) {
   let question = "";
+  let code = "";
+  let aspect = "";
   try {
     const body = await request.json();
     question = (body?.question || "").toString().trim();
+    code = (body?.code || "").toString().trim();
+    aspect = (body?.aspect || "").toString().trim();
   } catch {
     return NextResponse.json({ error: "Please send a question." }, { status: 400 });
   }
+
+  // 2) Follow-up button: a job code + which detail to show. Pure data, no AI.
+  if (code && aspect) {
+    const f = findByCode(code);
+    if (!f) return NextResponse.json({ error: "I lost track of that job. Please search again." }, { status: 404 });
+    return NextResponse.json(detailPayload(f, aspect));
+  }
+
   if (!question) {
     return NextResponse.json({ error: "Please type a question first." }, { status: 400 });
   }
 
   const hits = search(question);
 
-  // No match in our data -> refuse (and suggest the closest real jobs we do have).
+  // No job named in the question.
   if (hits.length === 0) {
+    // 3) If we're already looking at a job, treat this as a follow-up about it.
+    if (code) {
+      const f = findByCode(code);
+      if (f) {
+        try {
+          const text = await phrase(question, f);
+          return NextResponse.json(answerPayload(f, text));
+        } catch (err) {
+          console.error("ask route error:", err);
+          return NextResponse.json({ error: "The AI service could not be reached. Please try again in a moment." }, { status: 502 });
+        }
+      }
+    }
+    // Otherwise refuse, and suggest the closest real jobs we do have.
     return NextResponse.json({
       kind: "refusal",
       summary: "I can only answer from U.S. Department of Labor career data, and I couldn't find that one.",
@@ -95,39 +198,15 @@ export async function POST(request) {
     });
   }
 
-  // Exactly one match -> ground the AI in that job's real facts and answer.
+  // 1) Exactly one match -> short answer, grounded, with follow-ups offered.
   const f = factsFor(hits[0].uri);
-  // Parse related jobs ("Nurse Practitioners (29-1171.00)") into clickable options.
-  const related = (f.related || [])
-    .map((r) => {
-      const m = r.match(/^(.*?)\s*\(([\d.\-]+)\)\s*$/);
-      return m ? { title: m[1].trim(), code: m[2] } : null;
-    })
-    .filter(Boolean)
-    .slice(0, 5);
-  // If the question was just an O*NET code (from tapping a suggestion or related job),
-  // give the AI a natural request so the answer doesn't open with "The O*NET code ... is for".
   const isCodeOnly = /^\s*\d{2}-\d{4}(\.\d{2})?\s*$/.test(question);
-  const askText = isCodeOnly ? `Tell me about ${f.title}: what they do, typical pay, and education.` : question;
+  const askText = isCodeOnly ? `Give a brief overview of what a ${f.title} does.` : question;
   try {
     const text = await phrase(askText, f);
-    return NextResponse.json({
-      kind: "answer",
-      title: f.title,
-      code: f.code,
-      text,
-      wage: f.annualWage ? Number(f.annualWage) : null,
-      education: f.education,
-      related,
-      source: { title: f.title, code: f.code },
-    });
+    return NextResponse.json(answerPayload(f, text));
   } catch (err) {
-    // Log the real detail on the server only; never send it to the browser
-    // (it can contain the API key or other internals).
     console.error("ask route error:", err);
-    return NextResponse.json(
-      { error: "The AI service could not be reached. Please try again in a moment." },
-      { status: 502 }
-    );
+    return NextResponse.json({ error: "The AI service could not be reached. Please try again in a moment." }, { status: 502 });
   }
 }

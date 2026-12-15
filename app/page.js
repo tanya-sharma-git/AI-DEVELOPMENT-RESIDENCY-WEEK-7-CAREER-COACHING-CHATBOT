@@ -2,7 +2,10 @@
 
 // The main chat screen for Prospect. Talks to the real service layer:
 //  - /api/jobs  : live "search as you type" job suggestions
-//  - /api/ask   : grounded answer / clarifier / refusal (AI key stays server-side)
+//  - /api/ask   : grounded answer / detail / clarifier / refusal (AI key stays server-side)
+//
+// It's a real conversation: the app remembers the job you're on, answers short first,
+// and lets you dig into tasks, skills, knowledge, education, pay, or related careers.
 
 import { useState, useRef } from "react";
 import {
@@ -29,7 +32,6 @@ import MapIcon from "@mui/icons-material/Map";
 import ExploreIcon from "@mui/icons-material/Explore";
 import LinkIcon from "@mui/icons-material/Link";
 import SendIcon from "@mui/icons-material/Send";
-import SchoolIcon from "@mui/icons-material/School";
 import RestartAltIcon from "@mui/icons-material/RestartAlt";
 
 import { JOURNEYS } from "./sampleData";
@@ -54,18 +56,34 @@ const JOURNEY_ICON = {
   map: <MapIcon />,
 };
 
+// The follow-up buttons, in order, with the words the person sees.
+const ASPECT_ORDER = ["tasks", "skills", "knowledge", "education", "pay", "related"];
+const ASPECT_LABEL = {
+  tasks: "Day-to-day tasks",
+  skills: "Skills",
+  knowledge: "Knowledge",
+  education: "Education",
+  pay: "Pay",
+  related: "Related careers",
+};
+
 // Turn the server's reply into the shape this screen draws.
 function normalize(d) {
   if (!d) return { kind: "error", summary: "No answer came back." };
   if (d.error) return { kind: "error", summary: "Something went wrong.", detail: d.error };
   if (d.kind === "answer") {
+    return { kind: "answer", summary: d.title, detail: d.text, code: d.code, source: d.source, available: d.available || [] };
+  }
+  if (d.kind === "detail") {
     return {
-      kind: "answer",
-      summary: d.title,
-      detail: d.text,
-      education: d.education,
-      related: d.related || [],
+      kind: "detail",
+      summary: d.heading,
+      items: d.items || null,
+      options: d.options || null,
+      detail: d.text || null,
+      code: d.code,
       source: d.source,
+      available: d.available || [],
     };
   }
   return d; // refusal and clarifier already have summary + options
@@ -79,6 +97,7 @@ export default function Page() {
   const [mode, setMode] = useState("home"); // home | lookup | soon
   const inputRef = useRef(null);
   const debounceRef = useRef(null);
+  const currentCode = useRef(""); // the job the conversation is currently about
 
   const started = messages.length > 0;
 
@@ -87,10 +106,27 @@ export default function Page() {
     setInput("");
     setSuggestions([]);
     setMode("home");
+    currentCode.current = "";
   }
 
   function focusInput() {
     setTimeout(() => inputRef.current?.focus(), 50);
+  }
+
+  // Replace the latest "thinking" bubble with the real reply.
+  function settle(reply) {
+    if (reply.code) currentCode.current = reply.code;
+    setMessages((m) => {
+      const copy = [...m];
+      for (let i = copy.length - 1; i >= 0; i--) {
+        if (copy[i].role === "bot") {
+          copy[i] = { role: "bot", data: reply };
+          break;
+        }
+      }
+      return copy;
+    });
+    setBusy(false);
   }
 
   // Live job suggestions as the person types.
@@ -113,38 +149,61 @@ export default function Page() {
     }, 200);
   }
 
-  // Ask the real server route, showing a "thinking" bubble while we wait.
+  // Ask a question. Sends the remembered job so follow-ups like "how much do they earn?" work.
   async function ask(text, label) {
     const q = (text || "").trim();
     if (!q || busy) return;
-    const shown = ((label ?? text) || "").trim(); // what the user sees (a job name, not its code)
+    const shown = ((label ?? text) || "").trim();
     setBusy(true);
     setInput("");
     setSuggestions([]);
     setMode("home");
     setMessages((m) => [...m, { role: "user", data: shown }, { role: "bot", data: { kind: "loading" } }]);
-    let reply;
     try {
       const res = await fetch("/api/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: q }),
+        body: JSON.stringify({ question: q, code: currentCode.current || "" }),
       });
-      reply = normalize(await res.json());
+      settle(normalize(await res.json()));
     } catch (e) {
-      reply = { kind: "error", summary: "Couldn't reach the server.", detail: String(e) };
+      settle({ kind: "error", summary: "Couldn't reach the server.", detail: String(e) });
     }
-    setMessages((m) => {
-      const copy = [...m];
-      for (let i = copy.length - 1; i >= 0; i--) {
-        if (copy[i].role === "bot") {
-          copy[i] = { role: "bot", data: reply };
-          break;
-        }
-      }
-      return copy;
-    });
-    setBusy(false);
+  }
+
+  // Tap a follow-up button: fetch just that detail for the job in view.
+  async function askAspect(code, aspect) {
+    if (busy) return;
+    setBusy(true);
+    setInput("");
+    setSuggestions([]);
+    setMessages((m) => [...m, { role: "user", data: ASPECT_LABEL[aspect] }, { role: "bot", data: { kind: "loading" } }]);
+    try {
+      const res = await fetch("/api/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, aspect }),
+      });
+      settle(normalize(await res.json()));
+    } catch (e) {
+      settle({ kind: "error", summary: "Couldn't reach the server.", detail: String(e) });
+    }
+  }
+
+  // "Build a plan" isn't built yet; say so honestly instead of faking it.
+  function comingSoon() {
+    setMessages((m) => [
+      ...m,
+      { role: "user", data: "Build a plan" },
+      {
+        role: "bot",
+        data: {
+          kind: "note",
+          summary: "Building a career plan is coming soon",
+          detail: "That guided, step-by-step plan isn't built yet. For now you can explore any job, its tasks, skills, knowledge, education, pay, and related careers.",
+        },
+      },
+    ]);
   }
 
   function pickOption(option) {
@@ -240,7 +299,7 @@ export default function Page() {
                 </Paper>
               </Box>
             ) : (
-              <BotBubble key={i} reply={m.data} onOption={pickOption} />
+              <BotBubble key={i} reply={m.data} onOption={pickOption} onAspect={askAspect} onComingSoon={comingSoon} />
             )
           )}
         </Stack>
@@ -279,8 +338,30 @@ export default function Page() {
   );
 }
 
-// One bot message. Shows the right layout for an answer, refusal, clarifier, note, or loading.
-function BotBubble({ reply, onOption }) {
+// The row of follow-up buttons under an answer, so the conversation never dead-ends.
+function FollowUps({ available, code, onAspect, onComingSoon }) {
+  const items = ASPECT_ORDER.filter((a) => available?.includes(a));
+  return (
+    <Box sx={{ mt: 1.5 }}>
+      <Typography variant="caption" color="text.secondary">More about this job</Typography>
+      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", mt: 0.5 }}>
+        {items.map((a) => (
+          <Chip key={a} label={ASPECT_LABEL[a]} size="small" variant="outlined" onClick={() => onAspect(code, a)} />
+        ))}
+        <Chip
+          label="Build a plan · Soon"
+          size="small"
+          variant="outlined"
+          onClick={onComingSoon}
+          sx={{ color: "text.secondary" }}
+        />
+      </Stack>
+    </Box>
+  );
+}
+
+// One bot message. Shows the right layout for answer / detail / clarifier / refusal / note / loading.
+function BotBubble({ reply, onOption, onAspect, onComingSoon }) {
   if (reply.kind === "loading") {
     return (
       <Box sx={{ alignSelf: "flex-start", maxWidth: "95%" }}>
@@ -294,46 +375,47 @@ function BotBubble({ reply, onOption }) {
     );
   }
 
+  const isDetail = reply.kind === "detail";
+
   return (
     <Box sx={{ alignSelf: "flex-start", maxWidth: "95%" }}>
       <Paper variant="outlined" sx={{ p: 1.75 }}>
-        <Typography variant="body1" sx={{ fontWeight: 500, mb: 1 }}>{reply.summary}</Typography>
+        <Typography variant={isDetail ? "subtitle2" : "body1"} sx={{ fontWeight: 500, mb: 1 }}>
+          {reply.summary}
+        </Typography>
+
         {reply.detail && (
           <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>{reply.detail}</Typography>
         )}
 
-        {reply.education && (
-          <Stack direction="row" spacing={0.5} sx={{ alignItems: "flex-start", color: "text.secondary", mb: 1.5 }}>
-            <SchoolIcon sx={{ fontSize: 16, mt: "2px" }} />
-            <Typography variant="caption">Typical education: {reply.education}</Typography>
-          </Stack>
+        {reply.items && reply.items.length > 0 && (
+          <Box component="ul" sx={{ m: 0, mb: 1.5, pl: 2.5 }}>
+            {reply.items.map((it, i) => (
+              <Typography key={i} component="li" variant="body2" color="text.secondary" sx={{ mb: 0.5 }}>{it}</Typography>
+            ))}
+          </Box>
         )}
 
         {reply.source && (
           <Stack direction="row" spacing={0.5}
-            sx={{ alignItems: "center", color: "secondary.main", borderTop: "1px solid #eee", pt: 1, mb: (reply.options?.length || reply.related?.length) ? 1.5 : 0 }}>
+            sx={{ alignItems: "center", color: "secondary.main", borderTop: "1px solid #eee", pt: 1 }}>
             <LinkIcon sx={{ fontSize: 16 }} />
             <Typography variant="caption">Source: {reply.source.title}, O*NET {reply.source.code}</Typography>
           </Stack>
         )}
 
+        {/* clarifier / refusal options, or related-career chips from a detail */}
         {reply.options && reply.options.length > 0 && (
-          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", mt: 1.5 }}>
             {reply.options.map((o) => (
-              <Chip key={o.code} label={`${o.title} · ${o.code}`} variant="outlined" onClick={() => onOption(o)} />
+              <Chip key={o.code} label={isDetail ? o.title : `${o.title} · ${o.code}`} variant="outlined" size={isDetail ? "small" : "medium"} onClick={() => onOption(o)} />
             ))}
           </Stack>
         )}
 
-        {reply.related && reply.related.length > 0 && (
-          <Box>
-            <Typography variant="caption" color="text.secondary">Related careers</Typography>
-            <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", mt: 0.5 }}>
-              {reply.related.map((o) => (
-                <Chip key={o.code} label={o.title} variant="outlined" size="small" onClick={() => onOption(o)} />
-              ))}
-            </Stack>
-          </Box>
+        {/* follow-up buttons for an answer or a detail about a job */}
+        {(reply.kind === "answer" || reply.kind === "detail") && reply.code && (
+          <FollowUps available={reply.available} code={reply.code} onAspect={onAspect} onComingSoon={onComingSoon} />
         )}
       </Paper>
     </Box>
