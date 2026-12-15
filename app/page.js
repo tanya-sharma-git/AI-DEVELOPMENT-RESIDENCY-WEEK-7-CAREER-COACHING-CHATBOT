@@ -417,11 +417,29 @@ function BotBubble({ reply, onOption, onAspect, onComingSoon }) {
           </Stack>
         )}
 
-        {/* clarifier / refusal options, or related-career chips from a detail */}
-        {reply.options && reply.options.length > 0 && (
+        {/* Related careers (from a detail): rows with a one-line relation note + the O*NET code. */}
+        {reply.options && reply.options.length > 0 && isDetail && (
+          <Stack spacing={1} sx={{ mt: 1.5 }}>
+            {reply.options.map((o) => (
+              <Paper
+                key={o.code}
+                variant="outlined"
+                onClick={() => onOption(o)}
+                sx={{ p: 1, cursor: "pointer", "&:hover": { borderColor: "primary.main" } }}
+              >
+                <Typography variant="body2" sx={{ fontWeight: 500 }}>{o.title}</Typography>
+                {o.note && <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>{o.note}</Typography>}
+                <Typography variant="caption" color="secondary.main">O*NET {o.code}</Typography>
+              </Paper>
+            ))}
+          </Stack>
+        )}
+
+        {/* Clarifier / refusal options: pick-one chips. */}
+        {reply.options && reply.options.length > 0 && !isDetail && (
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", mt: 1.5 }}>
             {reply.options.map((o) => (
-              <Chip key={o.code} label={isDetail ? o.title : `${o.title} · ${o.code}`} variant="outlined" size={isDetail ? "small" : "medium"} onClick={() => onOption(o)} />
+              <Chip key={o.code} label={`${o.title} · ${o.code}`} variant="outlined" onClick={() => onOption(o)} />
             ))}
           </Stack>
         )}

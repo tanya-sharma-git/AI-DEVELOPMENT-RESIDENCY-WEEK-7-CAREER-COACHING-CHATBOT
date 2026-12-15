@@ -9,15 +9,35 @@
 import { NextResponse } from "next/server";
 import { search, factsFor, closest } from "@/lib/graph";
 
-// Related jobs are stored as "Nurse Practitioners (29-1171.00)"; split into clickable parts.
+// Related jobs are stored as "Nurse Practitioners (29-1171.00)|Primary-Short".
 function parseRelated(f) {
   return (f.related || [])
     .map((r) => {
-      const m = r.match(/^(.*?)\s*\(([\d.\-]+)\)\s*$/);
-      return m ? { title: m[1].trim(), code: m[2] } : null;
+      const m = r.match(/^(.*?)\s*\(([\d.\-]+)\)(?:\|(.*))?$/);
+      return m ? { title: m[1].trim(), code: m[2], tier: (m[3] || "").trim() } : null;
     })
     .filter(Boolean)
     .slice(0, 6);
+}
+
+// O*NET's relatedness tier -> plain words.
+function tierWord(tier) {
+  if (tier === "Primary-Short") return "Closely related";
+  if (tier === "Primary-Long") return "Related";
+  if (tier === "Supplemental") return "Somewhat related";
+  return "";
+}
+
+// One grounded line on HOW a related job relates: O*NET's tier + the skills they share.
+function relationNote(f, o) {
+  const relSkills = findByCode(o.code)?.skills || [];
+  const shared = (f.skills || []).filter((s) => relSkills.includes(s)).slice(0, 2);
+  const parts = [];
+  const tw = tierWord(o.tier);
+  if (tw) parts.push(tw);
+  if (shared.length) parts.push("shares " + (shared.length === 2 ? shared.join(" and ") : shared[0]));
+  const note = parts.join("; ");
+  return note ? note.charAt(0).toUpperCase() + note.slice(1) : "";
 }
 
 // Which follow-ups we can honestly offer for this job (only the ones with real data).
@@ -134,7 +154,11 @@ function detailPayload(f, aspect) {
           : "Pay isn't in our data for this job.",
       };
     case "related":
-      return { ...base, heading: "Related careers", options: parseRelated(f) };
+      return {
+        ...base,
+        heading: "Related careers",
+        options: parseRelated(f).map((o) => ({ title: o.title, code: o.code, note: relationNote(f, o) })),
+      };
     default:
       return { ...base, heading: "", text: "I don't have that detail in my data." };
   }

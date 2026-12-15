@@ -105,13 +105,14 @@ def related_links():
     RE_S = re.compile(r"^<(RelatedOccupationLinkage/[0-9a-f-]+)>")
     RE_REF = re.compile(r":refersTo <(Occupation/[0-9a-f-]+)>")
     RE_IDX = re.compile(r":relatedIndex (\d+)")
+    RE_TIER = re.compile(r':relatednessTier "([^"]+)"')
     cur = None
     with open(os.path.join(TTL, "RelatedOccupationLinkage.ttl"), encoding="utf-8", errors="replace") as f:
         for line in f:
             m = RE_S.match(line)
             if m:
                 cur = m.group(1)
-                out[cur] = {"occ": None, "idx": 999}
+                out[cur] = {"occ": None, "idx": 999, "tier": ""}
                 continue
             if cur is None:
                 continue
@@ -121,6 +122,9 @@ def related_links():
             mi = RE_IDX.search(line)
             if mi:
                 out[cur]["idx"] = int(mi.group(1))
+            mt = RE_TIER.search(line)
+            if mt:
+                out[cur]["tier"] = mt.group(1)
     return out
 
 
@@ -333,7 +337,9 @@ def main():
         for r in rl[:MAX_RELATED]:
             target = occ_by_uri.get(r["occ"])
             if target and target["title"] and target["code"]:
-                facts.append(f'  cc:relatedOccupation "{esc(target["title"])} ({esc(target["code"])})"')
+                # Store "Title (code)|tier" so the app can say how closely it relates.
+                tier = r.get("tier", "")
+                facts.append(f'  cc:relatedOccupation "{esc(target["title"])} ({esc(target["code"])})|{esc(tier)}"')
         w = wages.get(o["uri"])
         if w and w.get("annual"):
             with_wage += 1
