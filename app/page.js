@@ -7,7 +7,7 @@
 // It's a real conversation: the app remembers the job you're on, answers short first,
 // and lets you dig into tasks, skills, knowledge, education, pay, or related careers.
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import {
   ThemeProvider,
   createTheme,
@@ -98,8 +98,20 @@ export default function Page() {
   const inputRef = useRef(null);
   const debounceRef = useRef(null);
   const currentCode = useRef(""); // the job the conversation is currently about
+  const endRef = useRef(null);
 
   const started = messages.length > 0;
+
+  // Keep the newest message in view, so tapping a follow-up visibly does something.
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages]);
+
+  // Stop any pending "search as you type" lookup (so suggestions don't pop back after sending).
+  function clearSuggest() {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    setSuggestions([]);
+  }
 
   function goHome() {
     setMessages([]);
@@ -156,7 +168,7 @@ export default function Page() {
     const shown = ((label ?? text) || "").trim();
     setBusy(true);
     setInput("");
-    setSuggestions([]);
+    clearSuggest();
     setMode("home");
     setMessages((m) => [...m, { role: "user", data: shown }, { role: "bot", data: { kind: "loading" } }]);
     try {
@@ -176,7 +188,7 @@ export default function Page() {
     if (busy) return;
     setBusy(true);
     setInput("");
-    setSuggestions([]);
+    clearSuggest();
     setMessages((m) => [...m, { role: "user", data: ASPECT_LABEL[aspect] }, { role: "bot", data: { kind: "loading" } }]);
     try {
       const res = await fetch("/api/ask", {
@@ -302,6 +314,7 @@ export default function Page() {
               <BotBubble key={i} reply={m.data} onOption={pickOption} onAspect={askAspect} onComingSoon={comingSoon} />
             )
           )}
+          <Box ref={endRef} />
         </Stack>
       </Container>
 
