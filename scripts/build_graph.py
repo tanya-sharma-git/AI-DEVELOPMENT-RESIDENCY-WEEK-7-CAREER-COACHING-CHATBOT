@@ -31,6 +31,11 @@ MAX_KNOWLEDGE = 6   # top knowledge areas by importance
 # scales (Importance and Level); we keep only the Importance rating to rank them.
 IM_SCALE = "Scale/7aab088b-603d-11f1-8990-005056bdd76e"
 
+# O*NET "Occupational Interests" scale (1-7). Each job is scored on the six RIASEC
+# interest types; the app matches a user's picked interests against these scores.
+INTEREST_SCALE = "Scale/7aab09f9-603d-11f1-8990-005056bdd76e"
+RIASEC = ("Realistic", "Investigative", "Artistic", "Social", "Enterprising", "Conventional")
+
 
 def occupations():
     """Each O*NET job: its id, SOC code, title, description, task ids, related-link ids."""
@@ -42,6 +47,7 @@ def occupations():
     RE_REL = re.compile(r"<(RelatedOccupationLinkage/[0-9a-f-]+)>")
     RE_SKL = re.compile(r"<(EssentialSkillsRating/[0-9a-f-]+)>")
     RE_KNW = re.compile(r"<(KnowledgeRating/[0-9a-f-]+)>")
+    RE_INT = re.compile(r"<(CareerInterestTypesRating/[0-9a-f-]+)>")
     cur = None
     with open(os.path.join(TTL, "Occupation.ttl"), encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -50,12 +56,13 @@ def occupations():
                 if cur:
                     yield cur
                 cur = {"uri": m.group(1), "code": None, "title": None, "desc": None,
-                       "tasks": [], "rels": [], "skills": [], "knowledge": []}
+                       "tasks": [], "rels": [], "skills": [], "knowledge": [], "interests": []}
                 continue
             if cur is None:
                 continue
             cur["skills"].extend(RE_SKL.findall(line))
             cur["knowledge"].extend(RE_KNW.findall(line))
+            cur["interests"].extend(RE_INT.findall(line))
             if cur["code"] is None:
                 mm = RE_CODE.search(line)
                 if mm:
@@ -147,8 +154,8 @@ def element_names():
     return out
 
 
-def importance_ratings(filename, type_prefix):
-    """Rating id -> (element id, importance value), keeping only Importance-scale rows."""
+def importance_ratings(filename, type_prefix, keep_scale=IM_SCALE):
+    """Rating id -> (element id, value), keeping only rows on the wanted scale."""
     out = {}
     RE_S = re.compile(r"^<(%s/[0-9a-f-]+)> a :%s" % (type_prefix, type_prefix))
     RE_V = re.compile(r':dataValue "([0-9.]+)"')
@@ -157,7 +164,7 @@ def importance_ratings(filename, type_prefix):
     cur = None; val = None; el = None; scale = None
 
     def flush():
-        if cur and el and scale == IM_SCALE and val is not None:
+        if cur and el and scale == keep_scale and val is not None:
             out[cur] = (el, float(val))
 
     with open(os.path.join(TTL, filename), encoding="utf-8", errors="replace") as f:
@@ -199,6 +206,18 @@ def top_elements(rating_ids, ratings, names, k):
         if len(chosen) >= k:
             break
     return chosen
+
+
+def interest_scores(rating_ids, ratings, names):
+    """One occupation's RIASEC interest scores: {type name: value} for the six types."""
+    out = {}
+    for rid in rating_ids:
+        if rid in ratings:
+            el, val = ratings[rid]
+            nm = names.get(el)
+            if nm in RIASEC:
+                out[nm] = val
+    return out
 
 
 def jobzone_by_uuid():
@@ -280,6 +299,7 @@ def main():
     sys.stderr.write("Reading element names...\n");  elnames = element_names()
     sys.stderr.write("Reading skills...\n");         skills_r = importance_ratings("EssentialSkillsRating.ttl", "EssentialSkillsRating")
     sys.stderr.write("Reading knowledge...\n");      know_r = importance_ratings("KnowledgeRating.ttl", "KnowledgeRating")
+    sys.stderr.write("Reading interests...\n");      interest_r = importance_ratings("CareerInterestTypesRating.ttl", "CareerInterestTypesRating", INTEREST_SCALE)
     sys.stderr.write("Reading occupations + writing graph...\n")
 
     occ_by_uri = {}
@@ -287,7 +307,7 @@ def main():
     for o in all_occ:
         occ_by_uri[o["uri"]] = o
 
-    n = with_wage = with_edu = with_skills = with_knowledge = 0
+    n = with_wage = with_edu = with_skills = with_knowledge = with_interests = 0
     lines = [
         "# Career Coach focused knowledge graph.",
         "# Built from O*NET 31.0 (jobs, tasks, education, related jobs) + BLS OEWS May 2025 wages.",
@@ -331,6 +351,13 @@ def main():
             with_knowledge += 1
         for s in kn:
             facts.append(f'  cc:knowledge "{esc(s)}"')
+        # RIASEC interest scores (1-7), for the "find careers that fit me" matching
+        isc = interest_scores(o["interests"], interest_r, elnames)
+        if len(isc) == 6:
+            with_interests += 1
+        for nm in RIASEC:
+            if nm in isc:
+                facts.append(f'  cc:interest "{nm}|{isc[nm]:.2f}"')
         # related jobs, in O*NET's order, capped
         rl = [rels[r] for r in o["rels"] if r in rels and rels[r]["occ"]]
         rl.sort(key=lambda x: x["idx"])
@@ -358,6 +385,7 @@ def main():
     print(f"  with education:    {with_edu}")
     print(f"  with skills:       {with_skills}")
     print(f"  with knowledge:    {with_knowledge}")
+    print(f"  with interests:    {with_interests}")
     print(f"Wrote: {OUT}")
 
 

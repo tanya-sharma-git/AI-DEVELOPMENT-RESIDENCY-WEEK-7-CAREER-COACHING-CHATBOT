@@ -67,6 +67,22 @@ const ASPECT_LABEL = {
   related: "Related careers",
 };
 
+// The guided "find careers that fit me" questions. Keys are O*NET's RIASEC interest types;
+// the labels are the plain words the person sees.
+const INTEREST_OPTIONS = [
+  { key: "Social", label: "Helping and teaching people" },
+  { key: "Realistic", label: "Building and fixing things" },
+  { key: "Investigative", label: "Analyzing and researching" },
+  { key: "Conventional", label: "Organizing and working with data" },
+  { key: "Artistic", label: "Creating and designing" },
+  { key: "Enterprising", label: "Leading and persuading" },
+];
+const TRAINING_OPTIONS = [
+  { key: "little", label: "A little" },
+  { key: "some", label: "Some" },
+  { key: "lot", label: "A lot" },
+];
+
 // Turn the server's reply into the shape this screen draws.
 function normalize(d) {
   if (!d) return { kind: "error", summary: "No answer came back." };
@@ -85,6 +101,9 @@ function normalize(d) {
       source: d.source,
       available: d.available || [],
     };
+  }
+  if (d.kind === "shortlist") {
+    return { kind: "shortlist", summary: d.heading, detail: d.intro, options: d.options || [], note: d.note || null };
   }
   return d; // refusal and clarifier already have summary + options
 }
@@ -222,13 +241,60 @@ export default function Page() {
     ask(option.code || option.title, option.title);
   }
 
+  // "Find careers that fit me": a short guided conversation, one question per bubble.
+  function startDiscover() {
+    setMode("home");
+    currentCode.current = "";
+    clearSuggest();
+    setMessages((m) => [
+      ...m,
+      { role: "user", data: "Help me find a career that fits me" },
+      { role: "bot", data: { kind: "pick-interests" } },
+    ]);
+  }
+
+  // After the person picks interests, echo their choice and ask the training question.
+  function submitInterests(selected) {
+    setMessages((m) => [
+      ...m,
+      { role: "user", data: selected.map((s) => s.label).join(", ") },
+      { role: "bot", data: { kind: "pick-training", interests: selected } },
+    ]);
+  }
+
+  // After the training choice, fetch the matching shortlist from the server.
+  async function submitTraining(interests, training) {
+    if (busy) return;
+    setBusy(true);
+    clearSuggest();
+    setMessages((m) => [
+      ...m,
+      { role: "user", data: training.label },
+      { role: "bot", data: { kind: "loading" } },
+    ]);
+    try {
+      const res = await fetch("/api/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ interests: interests.map((i) => i.key), training: training.key }),
+      });
+      settle(normalize(await res.json()));
+    } catch (e) {
+      settle({ kind: "error", summary: "Couldn't reach the server.", detail: String(e) });
+    }
+  }
+
   function startJourney(id) {
     if (id === "lookup" || id === "explore") {
       setMode("lookup");
       focusInput();
       return;
     }
-    setMode("soon"); // fit / plan: not built yet
+    if (id === "fit") {
+      startDiscover();
+      return;
+    }
+    setMode("soon"); // plan: not built yet
   }
 
   function onSend() {
@@ -260,7 +326,7 @@ export default function Page() {
             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>Pick one to get started.</Typography>
             <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 1.5 }}>
               {JOURNEYS.map((j) => {
-                const soon = j.id === "fit" || j.id === "plan";
+                const soon = j.id === "plan";
                 return (
                   <Paper
                     key={j.id}
@@ -311,7 +377,7 @@ export default function Page() {
                 </Paper>
               </Box>
             ) : (
-              <BotBubble key={i} reply={m.data} onOption={pickOption} onAspect={askAspect} onComingSoon={comingSoon} />
+              <BotBubble key={i} reply={m.data} onOption={pickOption} onAspect={askAspect} onComingSoon={comingSoon} onInterests={submitInterests} onTraining={submitTraining} />
             )
           )}
           <Box ref={endRef} />
@@ -373,8 +439,9 @@ function FollowUps({ available, code, onAspect, onComingSoon }) {
   );
 }
 
-// One bot message. Shows the right layout for answer / detail / clarifier / refusal / note / loading.
-function BotBubble({ reply, onOption, onAspect, onComingSoon }) {
+// One bot message. Shows the right layout for answer / detail / clarifier / refusal / note / loading,
+// plus the guided "find careers" steps (pick-interests, pick-training) and its shortlist.
+function BotBubble({ reply, onOption, onAspect, onComingSoon, onInterests, onTraining }) {
   if (reply.kind === "loading") {
     return (
       <Box sx={{ alignSelf: "flex-start", maxWidth: "95%" }}>
@@ -383,6 +450,40 @@ function BotBubble({ reply, onOption, onAspect, onComingSoon }) {
             <CircularProgress size={16} />
             <Typography variant="body2">Thinking…</Typography>
           </Stack>
+        </Paper>
+      </Box>
+    );
+  }
+
+  if (reply.kind === "pick-interests") {
+    return <PickInterests onSubmit={onInterests} />;
+  }
+  if (reply.kind === "pick-training") {
+    return <PickTraining interests={reply.interests} onSubmit={onTraining} />;
+  }
+  if (reply.kind === "shortlist") {
+    return (
+      <Box sx={{ alignSelf: "flex-start", maxWidth: "95%" }}>
+        <Paper variant="outlined" sx={{ p: 1.75 }}>
+          <Typography variant="body1" sx={{ fontWeight: 500, mb: 1 }}>{reply.summary}</Typography>
+          {reply.detail && (
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>{reply.detail}</Typography>
+          )}
+          {reply.options && reply.options.length > 0 && (
+            <Stack spacing={1}>
+              {reply.options.map((o) => (
+                <Paper key={o.code} variant="outlined" onClick={() => onOption(o)}
+                  sx={{ p: 1, cursor: "pointer", "&:hover": { borderColor: "primary.main" } }}>
+                  <Typography variant="body2" sx={{ fontWeight: 500 }}>{o.title}</Typography>
+                  {o.note && <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>{o.note}</Typography>}
+                  <Typography variant="caption" color="secondary.main">O*NET {o.code}</Typography>
+                </Paper>
+              ))}
+            </Stack>
+          )}
+          {reply.note && (
+            <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>{reply.note}</Typography>
+          )}
         </Paper>
       </Box>
     );
@@ -448,6 +549,78 @@ function BotBubble({ reply, onOption, onAspect, onComingSoon }) {
         {(reply.kind === "answer" || reply.kind === "detail") && reply.code && (
           <FollowUps available={reply.available} code={reply.code} onAspect={onAspect} onComingSoon={onComingSoon} />
         )}
+      </Paper>
+    </Box>
+  );
+}
+
+// Step 1 of "find careers that fit me": pick up to 2 interests, then Next. Locks once answered.
+function PickInterests({ onSubmit }) {
+  const [sel, setSel] = useState([]);
+  const [done, setDone] = useState(false);
+  const chosen = (key) => sel.some((s) => s.key === key);
+  const toggle = (opt) => {
+    if (done) return;
+    setSel((cur) =>
+      cur.some((s) => s.key === opt.key)
+        ? cur.filter((s) => s.key !== opt.key)
+        : cur.length >= 2
+          ? cur
+          : [...cur, opt]
+    );
+  };
+  const submit = () => {
+    if (done || !sel.length) return;
+    setDone(true);
+    onSubmit(sel);
+  };
+  return (
+    <Box sx={{ alignSelf: "flex-start", maxWidth: "95%" }}>
+      <Paper variant="outlined" sx={{ p: 1.75 }}>
+        <Typography variant="body1" sx={{ fontWeight: 500, mb: 1 }}>
+          First, what kind of work pulls you in? Pick up to 2.
+        </Typography>
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
+          {INTEREST_OPTIONS.map((o) => (
+            <Chip
+              key={o.key}
+              label={o.label}
+              variant={chosen(o.key) ? "filled" : "outlined"}
+              color={chosen(o.key) ? "secondary" : "default"}
+              onClick={() => toggle(o)}
+              disabled={done && !chosen(o.key)}
+            />
+          ))}
+        </Stack>
+        {!done && (
+          <Button variant="contained" size="small" onClick={submit} disabled={!sel.length} sx={{ mt: 1.5 }}>
+            Next
+          </Button>
+        )}
+      </Paper>
+    </Box>
+  );
+}
+
+// Step 2 of "find careers that fit me": pick a training level. One tap advances; locks after.
+function PickTraining({ interests, onSubmit }) {
+  const [done, setDone] = useState(false);
+  const pick = (opt) => {
+    if (done) return;
+    setDone(true);
+    onSubmit(interests, opt);
+  };
+  return (
+    <Box sx={{ alignSelf: "flex-start", maxWidth: "95%" }}>
+      <Paper variant="outlined" sx={{ p: 1.75 }}>
+        <Typography variant="body1" sx={{ fontWeight: 500, mb: 1 }}>
+          Got it. How much training are you up for?
+        </Typography>
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
+          {TRAINING_OPTIONS.map((o) => (
+            <Chip key={o.key} label={o.label} variant="outlined" onClick={() => pick(o)} disabled={done} />
+          ))}
+        </Stack>
       </Paper>
     </Box>
   );

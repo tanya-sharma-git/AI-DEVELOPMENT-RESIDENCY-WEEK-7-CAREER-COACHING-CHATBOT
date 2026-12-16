@@ -7,7 +7,59 @@
 // Your OpenRouter key is read here on the server and never sent to the visitor's screen.
 
 import { NextResponse } from "next/server";
-import { search, factsFor, closest } from "@/lib/graph";
+import { search, factsFor, closest, matchByInterests } from "@/lib/graph";
+
+// The six RIASEC interest types, in plain words (what the user picks in the guided flow).
+const INTEREST_LABEL = {
+  Realistic: "building and fixing things",
+  Investigative: "analyzing and researching",
+  Artistic: "creating and designing",
+  Social: "helping and teaching people",
+  Enterprising: "leading and persuading",
+  Conventional: "organizing and working with data",
+};
+
+// Join the picked interests into one plain phrase, e.g. "helping people and organizing data".
+function interestPhrase(keys) {
+  const labels = (keys || []).map((k) => INTEREST_LABEL[k]).filter(Boolean);
+  if (labels.length >= 2) return `${labels[0]} and ${labels[1]}`;
+  return labels[0] || "your interests";
+}
+
+// A job's single strongest interest, in plain words (used for each shortlist row's "why").
+function topInterestLabel(scores) {
+  let best = null, bestV = -1;
+  for (const k of Object.keys(scores || {})) {
+    if (scores[k] > bestV) { bestV = scores[k]; best = k; }
+  }
+  return best ? INTEREST_LABEL[best] : "";
+}
+
+// Build the "find careers that fit me" shortlist bubble. Pure data, no AI.
+function shortlistPayload(keys, matched) {
+  const { results, broadened } = matched;
+  const phrase = interestPhrase(keys);
+  if (!results.length) {
+    return {
+      kind: "shortlist",
+      heading: "No strong matches yet",
+      intro: `I couldn't find a close match for ${phrase}. Try picking different interests.`,
+      options: [],
+    };
+  }
+  return {
+    kind: "shortlist",
+    heading: "Here are a few that fit",
+    intro: broadened
+      ? `Nothing matched at that training level, so here are the closest for ${phrase}. Tap one to dig in.`
+      : `Based on ${phrase}. Tap one to dig in.`,
+    options: results.map((r) => {
+      const t = topInterestLabel(r.scores);
+      return { title: r.title, code: r.code, note: t ? `Strong on ${t}` : "" };
+    }),
+    note: "Matched on O*NET interest scores.",
+  };
+}
 
 // Related jobs are stored as "Nurse Practitioners (29-1171.00)|Primary-Short".
 function parseRelated(f) {
@@ -168,13 +220,22 @@ export async function POST(request) {
   let question = "";
   let code = "";
   let aspect = "";
+  let interests = null;
+  let training = "";
   try {
     const body = await request.json();
     question = (body?.question || "").toString().trim();
     code = (body?.code || "").toString().trim();
     aspect = (body?.aspect || "").toString().trim();
+    interests = Array.isArray(body?.interests) ? body.interests.map((x) => String(x)) : null;
+    training = (body?.training || "").toString().trim();
   } catch {
     return NextResponse.json({ error: "Please send a question." }, { status: 400 });
+  }
+
+  // 0) "Find careers that fit me": match picked interests (+ training) to jobs. Pure data, no AI.
+  if (interests && interests.length) {
+    return NextResponse.json(shortlistPayload(interests, matchByInterests(interests, training, 5)));
   }
 
   // 2) Follow-up button: a job code + which detail to show. Pure data, no AI.
