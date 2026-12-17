@@ -216,12 +216,65 @@ function detailPayload(f, aspect) {
   }
 }
 
+// --- UC6: build a career plan, grounded in O*NET, revealed one step at a time ---
+
+// Roughly how much schooling each choice represents (to compare against a job's need).
+const SCHOOL_RANK = { hs: 1, some: 2, bachelors: 3, grad: 4 };
+const SCHOOL_LABEL = { hs: "high school", some: "some college", bachelors: "a bachelor's degree", grad: "a graduate degree" };
+
+// Roughly how much education the target job needs, read from its O*NET education text.
+function eduRank(text) {
+  const t = (text || "").toLowerCase();
+  if (/doctor|ph\.?d|master|graduate/.test(t)) return 4;
+  if (/bachelor/.test(t)) return 3;
+  if (/associate|certificate|postsecondary|some college|vocational/.test(t)) return 2;
+  if (/high school|no formal|diploma|none/.test(t)) return 1;
+  return 0;
+}
+
+// The education step, comparing the person's schooling to what the target job needs.
+function educationStep(f, schooling) {
+  if (!f.education) {
+    return `I don't have the typical education for ${f.title} in my data${f.jobZone ? ` (${f.jobZone})` : ""}.`;
+  }
+  const uRank = SCHOOL_RANK[schooling] || 0;
+  const rRank = eduRank(f.education);
+  const where = SCHOOL_LABEL[schooling] || "where you are";
+  let gap = "";
+  if (rRank && uRank >= rRank) gap = `From ${where}, you likely already meet this.`;
+  else if (rRank && uRank > 0) gap = `From ${where}, your next move is reaching that level.`;
+  // f.education is already a full sentence, so present it directly (don't prepend another clause).
+  return `${f.education} ${gap}`.trim();
+}
+
+// Assemble the ordered plan steps for a target job, dropping any the data can't fill.
+function planPayload(f, schooling) {
+  const raw = [{ label: "Education", text: educationStep(f, schooling) }];
+  if (f.skills?.length) raw.push({ label: "Skills to build", text: "The core skills for this work, by importance:", items: f.skills });
+  if (f.knowledge?.length) raw.push({ label: "Knowledge to learn", text: "The main knowledge areas:", items: f.knowledge });
+  const rel = parseRelated(f);
+  if (rel.length) raw.push({ label: "Sensible next moves", text: "Related roles to grow from or toward:", options: rel.map((o) => ({ title: o.title, code: o.code, note: relationNote(f, o) })) });
+  const total = raw.length;
+  const steps = raw.map((s, i) => ({ ...s, heading: `Step ${i + 1} of ${total} · ${s.label}` }));
+  return {
+    kind: "plan",
+    title: f.title,
+    code: f.code,
+    bottomLine: `Here's your plan for ${f.title}, one step at a time. The big picture: the right education, a few core skills, and related roles to grow from.`,
+    source: { title: f.title, code: f.code },
+    steps,
+  };
+}
+
 export async function POST(request) {
   let question = "";
   let code = "";
   let aspect = "";
   let interests = null;
   let training = "";
+  let planGoal = "";
+  let planCode = "";
+  let schooling = "";
   try {
     const body = await request.json();
     question = (body?.question || "").toString().trim();
@@ -229,6 +282,9 @@ export async function POST(request) {
     aspect = (body?.aspect || "").toString().trim();
     interests = Array.isArray(body?.interests) ? body.interests.map((x) => String(x)) : null;
     training = (body?.training || "").toString().trim();
+    planGoal = (body?.planGoal || "").toString().trim();
+    planCode = (body?.planCode || "").toString().trim();
+    schooling = (body?.schooling || "").toString().trim();
   } catch {
     return NextResponse.json({ error: "Please send a question." }, { status: 400 });
   }
@@ -236,6 +292,37 @@ export async function POST(request) {
   // 0) "Find careers that fit me": match picked interests (+ training) to jobs. Pure data, no AI.
   if (interests && interests.length) {
     return NextResponse.json(shortlistPayload(interests, matchByInterests(interests, training, 5)));
+  }
+
+  // UC6 step A: resolve the goal job the person typed for their plan.
+  if (planGoal) {
+    const hits = search(planGoal);
+    if (!hits.length) {
+      const near = closest(planGoal).map((c) => ({ title: c.title, code: c.code }));
+      return NextResponse.json({
+        kind: "plan-nomatch",
+        summary: near.length
+          ? `I don't have "${planGoal}" in the Department of Labor data. Did you mean one of these?`
+          : `I don't have "${planGoal}" in the Department of Labor data, and I couldn't find a close match. Try another job title.`,
+        options: near,
+      });
+    }
+    if (hits.length > 1) {
+      return NextResponse.json({
+        kind: "plan-clarify",
+        summary: "A few careers match that. Which one is your goal?",
+        options: hits.slice(0, 6).map((h) => ({ title: h.title, code: h.code })),
+      });
+    }
+    const f = factsFor(hits[0].uri);
+    return NextResponse.json({ kind: "plan-schooling", title: f.title, code: f.code });
+  }
+
+  // UC6 step B: build the plan for the chosen job + schooling level.
+  if (planCode && schooling) {
+    const f = findByCode(planCode);
+    if (!f) return NextResponse.json({ error: "I lost track of that job. Please start the plan again." }, { status: 404 });
+    return NextResponse.json(planPayload(f, schooling));
   }
 
   // 2) Follow-up button: a job code + which detail to show. Pure data, no AI.

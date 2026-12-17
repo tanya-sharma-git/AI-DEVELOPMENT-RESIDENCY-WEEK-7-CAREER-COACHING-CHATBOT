@@ -82,6 +82,13 @@ const TRAINING_OPTIONS = [
   { key: "some", label: "Some" },
   { key: "lot", label: "A lot" },
 ];
+// The "build a career plan" background question (schooling finished so far).
+const SCHOOLING_OPTIONS = [
+  { key: "hs", label: "High school" },
+  { key: "some", label: "Some college" },
+  { key: "bachelors", label: "Bachelor's" },
+  { key: "grad", label: "Graduate degree" },
+];
 
 // Turn the server's reply into the shape this screen draws.
 function normalize(d) {
@@ -105,6 +112,13 @@ function normalize(d) {
   if (d.kind === "shortlist") {
     return { kind: "shortlist", summary: d.heading, detail: d.intro, options: d.options || [], note: d.note || null };
   }
+  if (d.kind === "plan-schooling") {
+    return { kind: "pick-schooling", code: d.code, title: d.title };
+  }
+  if (d.kind === "plan") {
+    return { kind: "plan", bottomLine: d.bottomLine, steps: d.steps || [], title: d.title, code: d.code, source: d.source };
+  }
+  // plan-clarify and plan-nomatch already carry summary + options
   return d; // refusal and clarifier already have summary + options
 }
 
@@ -117,6 +131,7 @@ export default function Page() {
   const inputRef = useRef(null);
   const debounceRef = useRef(null);
   const currentCode = useRef(""); // the job the conversation is currently about
+  const pendingGoal = useRef(false); // waiting for the person to name their goal job (plan flow)
   const endRef = useRef(null);
 
   const started = messages.length > 0;
@@ -238,6 +253,11 @@ export default function Page() {
   }
 
   function pickOption(option) {
+    if (pendingGoal.current) {
+      pendingGoal.current = false;
+      pickGoal(option);
+      return;
+    }
     ask(option.code || option.title, option.title);
   }
 
@@ -284,6 +304,89 @@ export default function Page() {
     }
   }
 
+  // "Build a career plan" from the home card: ask for the goal job first (free text).
+  function startPlanGoal() {
+    setMode("home");
+    currentCode.current = "";
+    clearSuggest();
+    pendingGoal.current = true;
+    setMessages((m) => [
+      ...m,
+      { role: "user", data: "Build a career plan" },
+      { role: "bot", data: { kind: "note", summary: "What career do you want to aim for?", detail: "Type a job title, like registered nurse or electrician." } },
+    ]);
+    focusInput();
+  }
+
+  // The person typed their goal job: resolve it (match / clarify / no match), then ask schooling.
+  async function resolvePlanGoal(text) {
+    const q = (text || "").trim();
+    if (!q || busy) return;
+    pendingGoal.current = false;
+    setBusy(true);
+    setInput("");
+    clearSuggest();
+    setMessages((m) => [...m, { role: "user", data: q }, { role: "bot", data: { kind: "loading" } }]);
+    try {
+      const res = await fetch("/api/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ planGoal: q }),
+      });
+      const data = normalize(await res.json());
+      // If the goal was unclear or not found, let the next typed line be another goal attempt.
+      if (data.kind === "plan-nomatch" || data.kind === "plan-clarify") pendingGoal.current = true;
+      settle(data);
+    } catch (e) {
+      settle({ kind: "error", summary: "Couldn't reach the server.", detail: String(e) });
+    }
+  }
+
+  // A specific goal was picked (from a clarify / no-match list): go straight to the schooling question.
+  function pickGoal(option) {
+    pendingGoal.current = false;
+    setMessages((m) => [
+      ...m,
+      { role: "user", data: option.title },
+      { role: "bot", data: { kind: "pick-schooling", code: option.code, title: option.title } },
+    ]);
+  }
+
+  // "Build a plan" from a job already in view: skip the goal question, ask schooling.
+  function startPlanFor(code) {
+    setMessages((m) => [
+      ...m,
+      { role: "user", data: "Build a plan" },
+      { role: "bot", data: { kind: "pick-schooling", code } },
+    ]);
+  }
+
+  // Schooling chosen: fetch the step-by-step plan for the target job.
+  async function submitSchooling(code, schooling) {
+    if (busy) return;
+    setBusy(true);
+    clearSuggest();
+    setMessages((m) => [...m, { role: "user", data: schooling.label }, { role: "bot", data: { kind: "loading" } }]);
+    try {
+      const res = await fetch("/api/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ planCode: code, schooling: schooling.key }),
+      });
+      settle(normalize(await res.json()));
+    } catch (e) {
+      settle({ kind: "error", summary: "Couldn't reach the server.", detail: String(e) });
+    }
+  }
+
+  // Reveal the next plan step as its own bubble (one step at a time).
+  function nextPlanStep(steps, index, source) {
+    setMessages((m) => [
+      ...m,
+      { role: "bot", data: { kind: "plan-step", step: steps[index], steps, index, total: steps.length, source } },
+    ]);
+  }
+
   function startJourney(id) {
     if (id === "lookup" || id === "explore") {
       setMode("lookup");
@@ -294,10 +397,19 @@ export default function Page() {
       startDiscover();
       return;
     }
-    setMode("soon"); // plan: not built yet
+    if (id === "plan") {
+      startPlanGoal();
+      return;
+    }
+    setMode("lookup");
+    focusInput();
   }
 
   function onSend() {
+    if (pendingGoal.current) {
+      resolvePlanGoal(input);
+      return;
+    }
     ask(input);
   }
 
@@ -326,7 +438,7 @@ export default function Page() {
             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>Pick one to get started.</Typography>
             <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 1.5 }}>
               {JOURNEYS.map((j) => {
-                const soon = j.id === "plan";
+                const soon = false; // all four journeys are built now
                 return (
                   <Paper
                     key={j.id}
@@ -377,7 +489,7 @@ export default function Page() {
                 </Paper>
               </Box>
             ) : (
-              <BotBubble key={i} reply={m.data} onOption={pickOption} onAspect={askAspect} onComingSoon={comingSoon} onInterests={submitInterests} onTraining={submitTraining} />
+              <BotBubble key={i} reply={m.data} onOption={pickOption} onAspect={askAspect} onComingSoon={comingSoon} onInterests={submitInterests} onTraining={submitTraining} onBuildPlan={startPlanFor} onGoal={pickGoal} onSchooling={submitSchooling} onNextStep={nextPlanStep} />
             )
           )}
           <Box ref={endRef} />
@@ -418,7 +530,7 @@ export default function Page() {
 }
 
 // The row of follow-up buttons under an answer, so the conversation never dead-ends.
-function FollowUps({ available, code, onAspect, onComingSoon }) {
+function FollowUps({ available, code, onAspect, onBuildPlan }) {
   const items = ASPECT_ORDER.filter((a) => available?.includes(a));
   return (
     <Box sx={{ mt: 1.5 }}>
@@ -427,13 +539,7 @@ function FollowUps({ available, code, onAspect, onComingSoon }) {
         {items.map((a) => (
           <Chip key={a} label={ASPECT_LABEL[a]} size="small" variant="outlined" onClick={() => onAspect(code, a)} />
         ))}
-        <Chip
-          label="Build a plan · Soon"
-          size="small"
-          variant="outlined"
-          onClick={onComingSoon}
-          sx={{ color: "text.secondary" }}
-        />
+        <Chip label="Build a plan" size="small" variant="outlined" color="secondary" onClick={() => onBuildPlan(code)} />
       </Stack>
     </Box>
   );
@@ -441,7 +547,7 @@ function FollowUps({ available, code, onAspect, onComingSoon }) {
 
 // One bot message. Shows the right layout for answer / detail / clarifier / refusal / note / loading,
 // plus the guided "find careers" steps (pick-interests, pick-training) and its shortlist.
-function BotBubble({ reply, onOption, onAspect, onComingSoon, onInterests, onTraining }) {
+function BotBubble({ reply, onOption, onAspect, onComingSoon, onInterests, onTraining, onBuildPlan, onGoal, onSchooling, onNextStep }) {
   if (reply.kind === "loading") {
     return (
       <Box sx={{ alignSelf: "flex-start", maxWidth: "95%" }}>
@@ -460,6 +566,63 @@ function BotBubble({ reply, onOption, onAspect, onComingSoon, onInterests, onTra
   }
   if (reply.kind === "pick-training") {
     return <PickTraining interests={reply.interests} onSubmit={onTraining} />;
+  }
+  if (reply.kind === "pick-schooling") {
+    return <PickSchooling code={reply.code} onSubmit={onSchooling} />;
+  }
+
+  // The goal job was ambiguous or not found: offer choices that lead into the schooling step.
+  if (reply.kind === "plan-clarify" || reply.kind === "plan-nomatch") {
+    return (
+      <Box sx={{ alignSelf: "flex-start", maxWidth: "95%" }}>
+        <Paper variant="outlined" sx={{ p: 1.75 }}>
+          <Typography variant="body1" sx={{ fontWeight: 500, mb: 1 }}>{reply.summary}</Typography>
+          {reply.options && reply.options.length > 0 && (
+            <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
+              {reply.options.map((o) => (
+                <Chip key={o.code} label={`${o.title} · ${o.code}`} variant="outlined" onClick={() => onGoal(o)} />
+              ))}
+            </Stack>
+          )}
+        </Paper>
+      </Box>
+    );
+  }
+
+  // The career plan: a bottom line + the first step, or one later step, each revealed on tap.
+  if (reply.kind === "plan" || reply.kind === "plan-step") {
+    const isStart = reply.kind === "plan";
+    const steps = reply.steps || [];
+    const index = isStart ? 0 : reply.index;
+    const step = isStart ? steps[0] : reply.step;
+    const total = isStart ? steps.length : reply.total;
+    const source = reply.source;
+    const hasNext = index + 1 < total;
+    return (
+      <Box sx={{ alignSelf: "flex-start", maxWidth: "95%" }}>
+        <Paper variant="outlined" sx={{ p: 1.75 }}>
+          {isStart && reply.bottomLine && (
+            <Typography variant="body1" sx={{ fontWeight: 500, mb: 1.5 }}>{reply.bottomLine}</Typography>
+          )}
+          <PlanStepContent step={step} onOption={onOption} />
+          {source && (
+            <Stack direction="row" spacing={0.5}
+              sx={{ alignItems: "center", color: "secondary.main", borderTop: "1px solid #eee", pt: 1, mt: 1.5 }}>
+              <LinkIcon sx={{ fontSize: 16 }} />
+              <Typography variant="caption">Source: {source.title}, O*NET {source.code}</Typography>
+            </Stack>
+          )}
+          {hasNext ? (
+            <Chip label="Next step" size="small" variant="outlined" color="secondary"
+              onClick={() => onNextStep(steps, index + 1, source)} sx={{ mt: 1.5 }} />
+          ) : (
+            <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1.5 }}>
+              That's the plan. Tap any related role above to explore it.
+            </Typography>
+          )}
+        </Paper>
+      </Box>
+    );
   }
   if (reply.kind === "shortlist") {
     return (
@@ -547,7 +710,7 @@ function BotBubble({ reply, onOption, onAspect, onComingSoon, onInterests, onTra
 
         {/* follow-up buttons for an answer or a detail about a job */}
         {(reply.kind === "answer" || reply.kind === "detail") && reply.code && (
-          <FollowUps available={reply.available} code={reply.code} onAspect={onAspect} onComingSoon={onComingSoon} />
+          <FollowUps available={reply.available} code={reply.code} onAspect={onAspect} onBuildPlan={onBuildPlan} />
         )}
       </Paper>
     </Box>
@@ -622,6 +785,62 @@ function PickTraining({ interests, onSubmit }) {
           ))}
         </Stack>
       </Paper>
+    </Box>
+  );
+}
+
+// "Build a career plan" background question: how much schooling finished. One tap advances; locks.
+function PickSchooling({ code, onSubmit }) {
+  const [done, setDone] = useState(false);
+  const pick = (opt) => {
+    if (done) return;
+    setDone(true);
+    onSubmit(code, opt);
+  };
+  return (
+    <Box sx={{ alignSelf: "flex-start", maxWidth: "95%" }}>
+      <Paper variant="outlined" sx={{ p: 1.75 }}>
+        <Typography variant="body1" sx={{ fontWeight: 500, mb: 1 }}>
+          How much schooling have you finished?
+        </Typography>
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
+          {SCHOOLING_OPTIONS.map((o) => (
+            <Chip key={o.key} label={o.label} variant="outlined" onClick={() => pick(o)} disabled={done} />
+          ))}
+        </Stack>
+      </Paper>
+    </Box>
+  );
+}
+
+// One step of a career plan: a heading, optional text, a bulleted list, or tappable related roles.
+function PlanStepContent({ step, onOption }) {
+  if (!step) return null;
+  return (
+    <Box>
+      <Typography variant="subtitle2" sx={{ fontWeight: 500, mb: 0.5 }}>{step.heading}</Typography>
+      {step.text && (
+        <Typography variant="body2" color="text.secondary" sx={{ mb: step.items || step.options ? 1 : 0 }}>{step.text}</Typography>
+      )}
+      {step.items && step.items.length > 0 && (
+        <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
+          {step.items.map((it, i) => (
+            <Typography key={i} component="li" variant="body2" color="text.secondary" sx={{ mb: 0.5 }}>{it}</Typography>
+          ))}
+        </Box>
+      )}
+      {step.options && step.options.length > 0 && (
+        <Stack spacing={1} sx={{ mt: 1 }}>
+          {step.options.map((o) => (
+            <Paper key={o.code} variant="outlined" onClick={() => onOption(o)}
+              sx={{ p: 1, cursor: "pointer", "&:hover": { borderColor: "primary.main" } }}>
+              <Typography variant="body2" sx={{ fontWeight: 500 }}>{o.title}</Typography>
+              {o.note && <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>{o.note}</Typography>}
+              <Typography variant="caption" color="secondary.main">O*NET {o.code}</Typography>
+            </Paper>
+          ))}
+        </Stack>
+      )}
     </Box>
   );
 }
