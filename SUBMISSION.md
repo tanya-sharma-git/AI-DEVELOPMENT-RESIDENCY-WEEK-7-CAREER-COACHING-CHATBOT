@@ -18,11 +18,12 @@ This week, like the previous weeks, I started the homework by dog-fooding the le
 
 1. We started with requirements, breaking the homework down into tasks with acceptance criteria. Then, we made an architecture plan and built the knowledge base by merging O*NET job data with BLS wage data into one RDF graph saved as a Turtle file.
 2. Built the presentation layer, aka the chat screen/interface, using Next.js and Material UI. The initial wireframes used placeholder data.
-3. Because I'm from a UX background, I named the app "Prospect", asked Claude to build a design system and chose a color palette, and also wrote a content style guide. To me, this is important for potential scaling purposes should I ever return to this project later!
-4. Then we deployed to Vercel and configured it so the data file was bundled with the serverless function, so the live site actually carries its data.
-5. While testing the app, I noticed several usability gaps, so I asked Claude to build navigation with a home screen, a back button, a start-over button, and related careers.
-6. I noticed the first prototype used single-turn conversations, which defeated the purpose of a "chat" bot. It's not a conversational experience if it's single-turn!! So we added a conversation state so it handles multi-turn follow-ups, with progressive disclosure and suggested follow-up questions.
-7. Once I was satisfied with the initial prototype and fine-tuned it after testing, I built out the remaining use cases: related careers, interest-based matching ("find careers that fit me"), and a step-by-step career plan, rebuilding the flows that felt like an onboarding wizard into in-chat conversation.
+3. Next, we built a service layer, an API route for the questions, which matches the O*NET facts and sends them to the AI model through OpenRouter. I specified that it should ONLY answer from the O*NET facts and when it doesn't have data for an answer, state that instead of using the internet or hallucinating.
+4. Because I'm from a UX background, I named the app "Prospect", asked Claude to build a design system and chose a color palette, and also wrote a content style guide. To me, this is important for potential scaling purposes should I ever return to this project later!
+5. Then we deployed to Vercel and configured it so the data file was bundled with the serverless function, so the live site actually carries its data.
+6. While testing the app, I noticed several usability gaps, so I asked Claude to build navigation with a home screen, a back button, a start-over button, and related careers.
+7. I noticed the first prototype used single-turn conversations, which defeated the purpose of a "chat" bot. It's not a conversational experience if it's single-turn!! So we added a conversation state so it handles multi-turn follow-ups, with progressive disclosure and suggested follow-up questions.
+8. Once I was satisfied with the initial prototype and fine-tuned it after testing, I built out the remaining use cases: related careers, interest-based matching ("find careers that fit me"), and a step-by-step career plan, rebuilding the flows that felt like an onboarding wizard into in-chat conversation.
 
 # What I Learned
 
